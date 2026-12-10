@@ -26,6 +26,10 @@ export interface Page {
   numControls: number;
   title: string;
   layoutType: "Home" | "Article";
+  /**
+   * Only returned by `spo page get` without --metadataOnly
+   */
+  canvasContentJson?: string;
 }
 
 export interface ListItemAllFields {

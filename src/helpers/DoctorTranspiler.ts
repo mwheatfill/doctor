@@ -346,6 +346,11 @@ export class DoctorTranspiler {
             skipExistingPages && !languagePageSlug
           );
 
+          // Full page data read by createPageIfNotExists (existing pages
+          // only). Reused for the header check and the web part id, instead
+          // of a second `spo page get` after the header update.
+          const loadedPage = PagesHelper.takeLoadedPage(slug);
+
           Logger.debug(
             `Page existed: ${existed} - Skipping existing pages: ${skipExistingPages}`
           );
@@ -362,14 +367,17 @@ export class DoctorTranspiler {
               slug,
               header,
               options,
-              !!(template || options.pageTemplate)
+              !!(template || options.pageTemplate),
+              loadedPage,
+              title
             );
 
             // Retrieving all the controls from the page, so that we can start replacing the
-            const controlData: string = await PagesHelper.getPageControls(
-              webUrl,
-              slug
-            );
+            // markdown web part. The header update does not change the web
+            // part ids, so the canvas read before it can be used.
+            const controlData: string = loadedPage
+              ? PagesHelper.getPageControlsFromPage(loadedPage)
+              : await PagesHelper.getPageControls(webUrl, slug);
             if (controlData) {
               const webparts: Control[] = JSON.parse(controlData);
               const markdownWp: Control = webparts.find(
