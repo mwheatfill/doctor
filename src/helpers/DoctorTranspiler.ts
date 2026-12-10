@@ -19,6 +19,9 @@ import {
   MultilingualHelper,
   NavigationHelper,
   PagesHelper,
+  PageScope,
+  PageScopeState,
+  runPool,
   StatusHelper,
   TempDataHelper,
 } from "@helpers";
@@ -45,25 +48,97 @@ export class DoctorTranspiler {
 
     return new Observable((observer) => {
       (async () => {
-        const { files } = ctx;
+        const files: string[] = ctx.files;
+        const concurrency =
+          options.concurrency && options.concurrency > 1
+            ? options.concurrency
+            : 1;
 
         await PagesHelper.getAllPages(webUrl);
 
-        for (const file of files) {
-          try {
-            await this.processFile(file, observer, options, output);
-          } catch (e) {
-            observer.error(e);
-            Logger.debug(e.message);
-
-            if (!options.continueOnError) {
-              throw e.message;
+        // With concurrency 1 the pages run one after the other, exactly as
+        // before. With more, each page runs in its own scope: its log lines
+        // get the page name and its navigation entries are queued so they
+        // can be applied in file order once all pages are done.
+        const scopes: PageScopeState[] = [];
+        const failures = await runPool(
+          files,
+          concurrency,
+          async (file, index) => {
+            if (concurrency === 1) {
+              await this.processFile(file, observer, options, output);
+              return;
             }
+
+            const scope: PageScopeState = {
+              label: basename(file),
+              deferred: [],
+            };
+            scopes[index] = scope;
+            await PageScope.run(scope, () =>
+              this.processFile(
+                file,
+                PageScope.observer(observer),
+                options,
+                output
+              )
+            );
+          },
+          {
+            // Without continueOnError no new pages are started after the
+            // first failure; pages already running are allowed to finish.
+            stopOnError: !options.continueOnError,
+          }
+        );
+
+        for (const scope of scopes) {
+          if (scope && scope.deferred) {
+            scope.deferred.forEach((apply) => apply());
           }
         }
-        observer.complete();
-      })();
+
+        if (failures.length === 0) {
+          observer.complete();
+          return;
+        }
+
+        if (!options.continueOnError) {
+          const { error } = failures[0];
+          observer.error(error);
+          Logger.debug(DoctorTranspiler.errorMessage(error));
+          return;
+        }
+
+        // continueOnError: every page was attempted. Fail the step at the
+        // end so the run reports the failures (and cleanEnd, which only
+        // runs after a successful step, never sweeps pages that failed).
+        failures.forEach(({ error }) =>
+          Logger.debug(DoctorTranspiler.errorMessage(error))
+        );
+        const failed = failures
+          .sort((a, b) => a.index - b.index)
+          .map(
+            ({ item, error }) =>
+              `${basename(item)}: ${DoctorTranspiler.errorMessage(error)}`
+          );
+        observer.error(
+          new Error(
+            `${failures.length} of ${files.length} page(s) failed to publish:\n${failed.join("\n")}`
+          )
+        );
+      })().catch((e) => observer.error(e));
     });
+  }
+
+  /**
+   * Error text for logs. Errors are sometimes thrown as plain strings.
+   * @param error
+   */
+  private static errorMessage(error: any): string {
+    if (typeof error === "string") {
+      return error;
+    }
+    return error && error.message ? error.message : String(error);
   }
 
   /**
@@ -383,13 +458,18 @@ export class DoctorTranspiler {
             )} `
           );
 
-          output.navigation = NavigationHelper.hierarchy(
-            webUrl,
-            output.navigation,
-            markup.data.menu,
-            slug,
-            title
-          );
+          // Applied right away, or in file order after all pages when
+          // pages run concurrently (keeps the menu order the same).
+          const menu = markup.data.menu;
+          PageScope.defer(() => {
+            output.navigation = NavigationHelper.hierarchy(
+              webUrl,
+              output.navigation,
+              menu,
+              slug,
+              title
+            );
+          });
         }
 
         // Verify if there are linked multilingual pages
