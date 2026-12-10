@@ -1,4 +1,5 @@
 import kleur = require("kleur");
+import { PageScope } from "./PageScope";
 
 
 export class Logger {
@@ -10,7 +11,11 @@ export class Logger {
 
   public static debug(msg: any) {
     if (Logger.isDebugRun) {
-      console.log(kleur.bgYellow().white("DEBUG"), typeof msg === "string" ? msg : JSON.stringify(msg));
+      // When pages run concurrently, lines logged for a page get its name
+      console.log(
+        kleur.bgYellow().white("DEBUG"),
+        PageScope.prefix(typeof msg === "string" ? msg : JSON.stringify(msg))
+      );
     }
   }
 

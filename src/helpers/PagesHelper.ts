@@ -15,6 +15,7 @@ import {
   ListHelpers,
   Logger,
   MarkdownHelper,
+  PageScope,
   TempDataHelper,
 } from "@helpers";
 
@@ -270,7 +271,9 @@ export class PagesHelper {
           );
         } else {
           console.log(
-            `Template "${template}" not found on the site, will create a default page instead.`
+            PageScope.prefix(
+              `Template "${template}" not found on the site, will create a default page instead.`
+            )
           );
         }
       }
