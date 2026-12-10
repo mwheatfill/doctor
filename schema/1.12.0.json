@@ -167,8 +167,17 @@
         "$id": "#/properties/retryWhenFailed",
         "type": "boolean",
         "title": "retryWhenFailed",
-        "description": "Specifying this flag will retry the command if it failed. In some cases it can be that SharePoint failes to process your request, and this allows you to try again without running the whole flow from scratch.",
+        "description": "Retry a CLI command that failed because of throttling (HTTP 429/503) or a connection error, up to 3 times after about 5, 15 and 45 seconds. Other errors are not retried.",
         "default": false
+      },
+      "concurrency": {
+        "$id": "#/properties/concurrency",
+        "type": "integer",
+        "title": "concurrency",
+        "description": "Number of pages published at the same time (1 to 8). The CLI calls for one page still run one after the other.",
+        "minimum": 1,
+        "maximum": 8,
+        "default": 1
       },
       "cleanQuickLaunch": {
         "$id": "#/properties/cleanQuickLaunch",

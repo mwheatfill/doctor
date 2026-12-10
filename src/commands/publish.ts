@@ -11,6 +11,7 @@ import {
   SiteHelpers,
   Cleanup,
   MultilingualHelper,
+  OptionsHelper,
   StatusHelper,
 } from "@helpers";
 import { CommandArguments, PublishOutput } from "@models";
@@ -41,6 +42,20 @@ export class Publish {
           `In order to run the publish command, you need to specify the '--url' property.`
         )
       );
+    }
+
+    try {
+      const requested = options.concurrency;
+      options.concurrency = OptionsHelper.normalizeConcurrency(requested);
+      if (Number(requested) > options.concurrency) {
+        console.log(
+          kleur.yellow(
+            `Concurrency ${requested} is above the maximum of ${OptionsHelper.MAX_CONCURRENCY}, using ${options.concurrency}.`
+          )
+        );
+      }
+    } catch (e) {
+      return Promise.reject(e);
     }
 
     const { startFolder, webUrl } = options;

@@ -7,10 +7,13 @@ import {
   ArgumentsHelper,
 } from "@helpers";
 import { basename } from "path";
+import { OnceCache } from "./OnceCache";
 
 export class FileHelpers {
   private static allPages: File[] = [];
-  private static checkedFiles: string[] = [];
+  // Files checked or uploaded during this run. Concurrent pages that use the
+  // same image wait for one check/upload instead of racing.
+  private static checkedFiles = new OnceCache();
 
   /**
    * Retrieve the relative path for the file
@@ -43,7 +46,7 @@ export class FileHelpers {
       / /g,
       "%20"
     )}`;
-    if (this.checkedFiles && this.checkedFiles.indexOf(cacheKey) === -1) {
+    await this.checkedFiles.run(cacheKey, async () => {
       if (override) {
         await this.upload(webUrl, crntFolder, imgPath);
       } else {
@@ -62,9 +65,7 @@ export class FileHelpers {
           await this.upload(webUrl, crntFolder, imgPath);
         }
       }
-
-      this.checkedFiles.push(cacheKey);
-    }
+    });
 
     return `${webUrl}/${crntFolder}/${basename(imgPath)}`.replace(/ /g, "%20");
   }

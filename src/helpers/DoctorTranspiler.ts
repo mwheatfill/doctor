@@ -19,7 +19,11 @@ import {
   MultilingualHelper,
   NavigationHelper,
   PagesHelper,
+  PageScope,
+  PageScopeState,
+  runPool,
   StatusHelper,
+  TempDataHelper,
 } from "@helpers";
 import { Observable, Subscriber } from "rxjs";
 import { basename, join, dirname } from "path";
@@ -44,25 +48,102 @@ export class DoctorTranspiler {
 
     return new Observable((observer) => {
       (async () => {
-        const { files } = ctx;
+        const files: string[] = ctx.files;
+        const concurrency =
+          options.concurrency && options.concurrency > 1
+            ? options.concurrency
+            : 1;
 
         await PagesHelper.getAllPages(webUrl);
 
-        for (const file of files) {
-          try {
-            await this.processFile(file, observer, options, output);
-          } catch (e) {
-            observer.error(e);
-            Logger.debug(e.message);
-
-            if (!options.continueOnError) {
-              throw e.message;
+        // With concurrency 1 the pages run one after the other, exactly as
+        // before. With more, each page runs in its own scope: its log lines
+        // get the page name and its navigation entries are queued so they
+        // can be applied in file order once all pages are done.
+        const scopes: PageScopeState[] = [];
+        const failures = await runPool(
+          files,
+          concurrency,
+          async (file, index) => {
+            if (concurrency === 1) {
+              await this.processFile(file, observer, options, output);
+              return;
             }
+
+            const scope: PageScopeState = {
+              label: basename(file),
+              deferred: [],
+            };
+            scopes[index] = scope;
+            await PageScope.run(scope, () =>
+              this.processFile(
+                file,
+                PageScope.observer(observer),
+                options,
+                output
+              )
+            );
+          },
+          {
+            // Without continueOnError no new pages are started after the
+            // first failure; pages already running are allowed to finish.
+            stopOnError: !options.continueOnError,
+          }
+        );
+
+        for (const scope of scopes) {
+          if (scope && scope.deferred) {
+            scope.deferred.forEach((apply) => apply());
           }
         }
-        observer.complete();
-      })();
+
+        if (failures.length === 0) {
+          observer.complete();
+          return;
+        }
+
+        if (!options.continueOnError) {
+          const { error } = failures[0];
+          observer.error(error);
+          Logger.debug(DoctorTranspiler.errorMessage(error));
+          return;
+        }
+
+        // continueOnError: every page was attempted. Fail the step at the
+        // end so the run reports the failures (and cleanEnd, which only
+        // runs after a successful step, never sweeps pages that failed).
+        failures.forEach(({ error }) =>
+          Logger.debug(DoctorTranspiler.errorMessage(error))
+        );
+        const failed = failures
+          .sort((a, b) => a.index - b.index)
+          .map(({ item, error }) => {
+            // The last line holds the CLI error; the full text is in the
+            // debug log above
+            const lines = DoctorTranspiler.errorMessage(error)
+              .split("\n")
+              .map((line) => line.trim())
+              .filter((line) => line);
+            return `${basename(item)}: ${lines.length ? lines[lines.length - 1] : "unknown error"}`;
+          });
+        observer.error(
+          new Error(
+            `${failures.length} of ${files.length} page(s) failed to publish:\n${failed.join("\n")}`
+          )
+        );
+      })().catch((e) => observer.error(e));
     });
+  }
+
+  /**
+   * Error text for logs. Errors are sometimes thrown as plain strings.
+   * @param error
+   */
+  private static errorMessage(error: any): string {
+    if (typeof error === "string") {
+      return error;
+    }
+    return error && error.message ? error.message : String(error);
   }
 
   /**
@@ -270,6 +351,11 @@ export class DoctorTranspiler {
             skipExistingPages && !languagePageSlug
           );
 
+          // Full page data read by createPageIfNotExists (existing pages
+          // only). Reused for the header check and the web part id, instead
+          // of a second `spo page get` after the header update.
+          const loadedPage = PagesHelper.takeLoadedPage(slug);
+
           Logger.debug(
             `Page existed: ${existed} - Skipping existing pages: ${skipExistingPages}`
           );
@@ -286,14 +372,17 @@ export class DoctorTranspiler {
               slug,
               header,
               options,
-              !!(template || options.pageTemplate)
+              !!(template || options.pageTemplate),
+              loadedPage,
+              title
             );
 
             // Retrieving all the controls from the page, so that we can start replacing the
-            const controlData: string = await PagesHelper.getPageControls(
-              webUrl,
-              slug
-            );
+            // markdown web part. The header update does not change the web
+            // part ids, so the canvas read before it can be used.
+            const controlData: string = loadedPage
+              ? PagesHelper.getPageControlsFromPage(loadedPage)
+              : await PagesHelper.getPageControls(webUrl, slug);
             if (controlData) {
               const webparts: Control[] = JSON.parse(controlData);
               const markdownWp: Control = webparts.find(
@@ -320,7 +409,8 @@ export class DoctorTranspiler {
                   webUrl,
                   options,
                   markdownWp ? markdownWp.id : null,
-                  tocOverrides
+                  tocOverrides,
+                  filename
                 );
               } else {
                 await PagesHelper.insertOrCreateControl(
@@ -331,7 +421,8 @@ export class DoctorTranspiler {
                   options,
                   markdownWp ? markdownWp.id : null,
                   options.markdown,
-                  file.endsWith(`.machinetranslated.md`)
+                  file.endsWith(`.machinetranslated.md`),
+                  filename
                 );
               }
             }
@@ -380,13 +471,18 @@ export class DoctorTranspiler {
             )} `
           );
 
-          output.navigation = NavigationHelper.hierarchy(
-            webUrl,
-            output.navigation,
-            markup.data.menu,
-            slug,
-            title
-          );
+          // Applied right away, or in file order after all pages when
+          // pages run concurrently (keeps the menu order the same).
+          const menu = markup.data.menu;
+          PageScope.defer(() => {
+            output.navigation = NavigationHelper.hierarchy(
+              webUrl,
+              output.navigation,
+              menu,
+              slug,
+              title
+            );
+          });
         }
 
         // Verify if there are linked multilingual pages
@@ -465,23 +561,24 @@ export class DoctorTranspiler {
       crntFolder = await FolderHelpers.create(crntFolder, topFolder, webUrl);
     }
 
-    // Write the processed markdown content to a temp file for upload
-    const tempFilePath = join(
-      process.cwd(),
-      "temp",
-      basename(filePath)
-    );
-    await mkdirAsync(dirname(tempFilePath), { recursive: true });
+    // Write the processed markdown content to a temp file for upload. The
+    // file keeps its own name (it becomes the name in SharePoint), so it goes
+    // in a folder of its own: two pages with the same file name from
+    // different source folders never overwrite each other's temp copy.
+    const tempFolder = await TempDataHelper.createFolder(basename(filePath));
+    const tempFilePath = join(tempFolder, basename(filePath));
     await writeFileAsync(tempFilePath, content, { encoding: "utf-8" });
 
-    // Upload with overwrite (content may have changed)
-    await FileHelpers.create(crntFolder, tempFilePath, webUrl, true);
-
-    // Clean up temp file
     try {
-      await rmAsync(tempFilePath);
-    } catch (e) {
-      // Best-effort cleanup
+      // Upload with overwrite (content may have changed)
+      await FileHelpers.create(crntFolder, tempFilePath, webUrl, true);
+    } finally {
+      // Clean up the temp copy (best effort)
+      try {
+        await rmAsync(tempFolder, { recursive: true, force: true });
+      } catch (e) {
+        // Best-effort cleanup
+      }
     }
 
     // Return the server-relative URL to the uploaded file

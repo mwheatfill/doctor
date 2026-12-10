@@ -8,6 +8,29 @@ import { existsAsync, readFileAsync } from "@utils";
 
 export class OptionsHelper {
   /**
+   * Highest number of pages processed at the same time
+   */
+  public static readonly MAX_CONCURRENCY = 8;
+
+  /**
+   * Validate the concurrency value. Returns 1 when it is not set, caps it at
+   * MAX_CONCURRENCY, and throws when it is not a whole number of 1 or more.
+   * @param value
+   */
+  public static normalizeConcurrency(value: any): number {
+    if (typeof value === "undefined" || value === null || value === "") {
+      return 1;
+    }
+    const parsed = typeof value === "number" ? value : Number(value);
+    if (!Number.isInteger(parsed) || parsed < 1) {
+      throw new Error(
+        `The '--concurrency' value must be a whole number of 1 or more (received "${value}").`
+      );
+    }
+    return Math.min(parsed, OptionsHelper.MAX_CONCURRENCY);
+  }
+
+  /**
    * Fetch the config stored in the current project
    */
   public static async fetchConfig(): Promise<any> {
@@ -66,6 +89,8 @@ export class OptionsHelper {
       "--skipSiteDesign": Boolean,
 
       "--force": Boolean,
+
+      "--concurrency": Number,
 
       "-a": "--auth",
       "-f": "--folder",
@@ -161,6 +186,12 @@ export class OptionsHelper {
       cleanTopNavigation:
         args["--cleanTopNavigation"] || options["cleanTopNavigation"] || false,
       force: args["--force"] || options["force"] || false,
+      concurrency:
+        typeof args["--concurrency"] !== "undefined"
+          ? args["--concurrency"]
+          : typeof options["concurrency"] !== "undefined"
+          ? options["concurrency"]
+          : 1,
       pageTemplate: args["--pageTemplate"] || options["pageTemplate"] || null,
       disableComments:
         args["--disableComments"] || options["disableComments"] || false,

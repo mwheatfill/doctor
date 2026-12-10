@@ -11,6 +11,7 @@ node_modules
 schema
 scripts
 src
+test
 
 #Files
 .gitignore

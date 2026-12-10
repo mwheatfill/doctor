@@ -1,7 +1,10 @@
 import { CliCommand, ArgumentsHelper, execScript, Logger } from "@helpers";
+import { OnceCache } from "./OnceCache";
 
 export class FolderHelpers {
-  private static checkedFolders: string[] = [];
+  // Folders checked or created during this run. Concurrent pages that need
+  // the same folder wait for one check/create instead of racing.
+  private static checkedFolders = new OnceCache();
 
   /**
    * Create new folders
@@ -20,7 +23,7 @@ export class FolderHelpers {
       if (folder) {
         Logger.debug(`Folder: ${folder} - Folder path: ${folderToProcess}`);
 
-        if (this.checkedFolders.indexOf(folderToProcess) === -1) {
+        await this.checkedFolders.run(folderToProcess, async () => {
           try {
             let scriptData: any = await execScript(
               ArgumentsHelper.parse(
@@ -53,9 +56,7 @@ export class FolderHelpers {
               Logger.debug(`Folder "${folder}" already exists, continuing`);
             }
           }
-
-          this.checkedFolders.push(folderToProcess);
-        }
+        });
 
         crntFolder = `${crntFolder}/${folder}`;
       }

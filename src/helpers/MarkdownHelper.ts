@@ -94,7 +94,8 @@ export class MarkdownHelper {
     markdown: string,
     mdOptions: MarkdownSettings | null,
     options: CommandArguments,
-    wasAlreadyParsed: boolean = false
+    wasAlreadyParsed: boolean = false,
+    tempNameHint?: string
   ): Promise<string> {
     const allowHtml = mdOptions && mdOptions.allowHtml;
     const theme =
@@ -131,7 +132,7 @@ export class MarkdownHelper {
       }
     }
 
-    return await TempDataHelper.create(wpData);
+    return await TempDataHelper.create(wpData, tempNameHint);
   }
 
   /**
@@ -151,7 +152,8 @@ export class MarkdownHelper {
       tocTitle?: string;
       tocDepth?: number;
       tocCollapsible?: boolean;
-    }
+    },
+    tempNameHint?: string
   ): Promise<string> {
     const o = tocOverrides || {};
     const wpData = {
@@ -176,7 +178,7 @@ export class MarkdownHelper {
       },
     };
 
-    return await TempDataHelper.create(wpData);
+    return await TempDataHelper.create(wpData, tempNameHint);
   }
 
   /**

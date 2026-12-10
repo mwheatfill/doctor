@@ -40,6 +40,12 @@ export interface CommandArguments {
    */
   force: boolean;
 
+  /**
+   * Number of pages processed at the same time (1 to 8, default 1). The CLI
+   * calls for one page always run one after the other.
+   */
+  concurrency?: number;
+
   pageTemplate: string | null;
 
   menu?: Menu;

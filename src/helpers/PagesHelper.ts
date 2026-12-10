@@ -15,11 +15,16 @@ import {
   ListHelpers,
   Logger,
   MarkdownHelper,
+  PageScope,
+  TempDataHelper,
 } from "@helpers";
 
 export class PagesHelper {
   private static pages: File[] = [];
   private static processedPages: { [slug: string]: number } = {};
+  // Full page data (spo page get) loaded by createPageIfNotExists, kept per
+  // page until processFile takes it for the header check and web part id.
+  private static loadedPages: { [slug: string]: Page } = {};
 
   /**
    * Retrieve all the pages from the current site
@@ -48,6 +53,46 @@ export class PagesHelper {
         (p: File) => p.FileRef && p.FileRef.toLowerCase() === target
       ) || null
     );
+  }
+
+  /**
+   * Take the full page data loaded for this page by createPageIfNotExists
+   * (null when it was not loaded, for example for a new page)
+   * @param slug
+   */
+  public static takeLoadedPage(slug: string): Page | null {
+    const key = slug.toLowerCase();
+    const page = PagesHelper.loadedPages[key] || null;
+    delete PagesHelper.loadedPages[key];
+    return page;
+  }
+
+  /**
+   * True when the page already has exactly this description
+   * @param page
+   * @param description
+   */
+  public static hasDescription(page: Page, description: string): boolean {
+    const fields = page && page.ListItemAllFields;
+    return (
+      !!fields &&
+      typeof fields.Description === "string" &&
+      fields.Description === description
+    );
+  }
+
+  /**
+   * True when the error says the file is checked out or locked
+   * @param error
+   */
+  public static isCheckOutError(error: any): boolean {
+    const text =
+      typeof error === "string"
+        ? error
+        : error && error.message
+        ? error.message
+        : String(error);
+    return /checked out|check out|checked-out|checkout|locked for/i.test(text);
   }
 
   /**
@@ -161,14 +206,49 @@ export class PagesHelper {
         }
       }
 
-      let pageData: Page | string = await execScript(
-        ArgumentsHelper.parse(
-          `spo page get --webUrl "${webUrl}" --name "${slug}" --metadataOnly --output json`
-        ),
-        false
-      );
-      if (pageData && typeof pageData === "string") {
-        pageData = JSON.parse(pageData);
+      let pageData: Page | string = null;
+
+      // The page is in the list read at the start of the run: get the full
+      // page now. It returns the same id, title, layout and comments data
+      // as the --metadataOnly call (same first request in the CLI), plus the
+      // canvas, which is used later for the header check and to find the
+      // web part. That saves the separate --metadataOnly call.
+      if (PagesHelper.findPageBySlug(webUrl, slug)) {
+        try {
+          pageData = await execScript(
+            ArgumentsHelper.parse(
+              `spo page get --webUrl "${webUrl}" --name "${slug}" --output json`
+            ),
+            CliCommand.getRetry()
+          );
+          if (pageData && typeof pageData === "string") {
+            pageData = JSON.parse(pageData);
+          }
+          if (pageData && (pageData as Page).ListItemAllFields) {
+            PagesHelper.loadedPages[slug.toLowerCase()] = pageData as Page;
+          } else {
+            pageData = null;
+          }
+        } catch (e) {
+          Logger.debug(
+            `Full page get failed for ${slug}, using the metadata call instead`
+          );
+          pageData = null;
+        }
+      }
+
+      // Not in the list (new page) or the full get failed: same call as
+      // before. When it fails, the page does not exist and gets created.
+      if (!pageData) {
+        pageData = await execScript(
+          ArgumentsHelper.parse(
+            `spo page get --webUrl "${webUrl}" --name "${slug}" --metadataOnly --output json`
+          ),
+          false
+        );
+        if (pageData && typeof pageData === "string") {
+          pageData = JSON.parse(pageData);
+        }
       }
 
       PagesHelper.processedPages[slug] = (
@@ -186,7 +266,14 @@ export class PagesHelper {
         cmdArgs = `--title "${title}"`;
       }
 
-      if (pageData && description) {
+      // Skip the description when the page already has it: writing the same
+      // value again changes nothing. When it differs it is still set here,
+      // as before (setPageDescription writes it again at the end).
+      if (
+        pageData &&
+        description &&
+        !PagesHelper.hasDescription(pageData as Page, description)
+      ) {
         cmdArgs = `${cmdArgs} --description "${description}"`;
       }
 
@@ -214,6 +301,9 @@ export class PagesHelper {
 
       return true;
     } catch (e) {
+      // Page data loaded above is not valid for the create path
+      delete PagesHelper.loadedPages[slug.toLowerCase()];
+
       // Check if folders for the file need to be created
       if (slug.split("/").length > 1) {
         const folders = slug.split("/");
@@ -269,7 +359,9 @@ export class PagesHelper {
           );
         } else {
           console.log(
-            `Template "${template}" not found on the site, will create a default page instead.`
+            PageScope.prefix(
+              `Template "${template}" not found on the site, will create a default page instead.`
+            )
           );
         }
       }
@@ -314,6 +406,16 @@ export class PagesHelper {
   }
 
   /**
+   * Page controls from page data already loaded with `spo page get`
+   * @param page
+   */
+  public static getPageControlsFromPage(page: Page): string {
+    const canvas = page.canvasContentJson || "[]";
+    Logger.debug(JSON.stringify(canvas));
+    return canvas;
+  }
+
+  /**
    * Inserts or create the control
    * @param webPartTitle
    * @param markdown
@@ -326,7 +428,8 @@ export class PagesHelper {
     options: CommandArguments,
     wpId: string = null,
     mdOptions: MarkdownSettings | null,
-    wasAlreadyParsed: boolean = false
+    wasAlreadyParsed: boolean = false,
+    tempNameHint?: string
   ) {
     Logger.debug(
       `Insert the markdown webpart for the page ${slug} - Control ID: ${wpId} - Was already parsed: ${wasAlreadyParsed}`
@@ -337,9 +440,32 @@ export class PagesHelper {
       markdown,
       mdOptions,
       options,
-      wasAlreadyParsed
+      wasAlreadyParsed,
+      tempNameHint
     );
 
+    try {
+      await PagesHelper.setWebPartData(webUrl, slug, wpId, wpData, "1ef5ed11-ce7b-44be-bc5e-4abd55101d16");
+    } finally {
+      await TempDataHelper.remove(wpData);
+    }
+  }
+
+  /**
+   * Update the web part when it exists, or add a section and the web part
+   * @param webUrl
+   * @param slug
+   * @param wpId
+   * @param wpData path to the web part data file
+   * @param webPartId
+   */
+  private static async setWebPartData(
+    webUrl: string,
+    slug: string,
+    wpId: string | null,
+    wpData: string,
+    webPartId: string
+  ) {
     if (wpId) {
       // Web part needs to be updated
       await execScript(
@@ -349,7 +475,7 @@ export class PagesHelper {
         CliCommand.getRetry()
       );
     } else {
-      // Add new markdown web part — ensure page has a section first
+      // Add the web part — ensure page has a section first
       await execScript(
         ArgumentsHelper.parse(
           `spo page section add --webUrl "${webUrl}" --pageName "${slug}" --sectionTemplate OneColumn`
@@ -358,7 +484,7 @@ export class PagesHelper {
       );
       await execScript(
         ArgumentsHelper.parse(
-          `spo page clientsidewebpart add --webUrl "${webUrl}" --pageName "${slug}" --webPartId 1ef5ed11-ce7b-44be-bc5e-4abd55101d16 --webPartData @${wpData} --section 1 --column 1`
+          `spo page clientsidewebpart add --webUrl "${webUrl}" --pageName "${slug}" --webPartId ${webPartId} --webPartData @${wpData} --section 1 --column 1`
         ),
         CliCommand.getRetry()
       );
@@ -382,7 +508,8 @@ export class PagesHelper {
       tocTitle?: string;
       tocDepth?: number;
       tocCollapsible?: boolean;
-    }
+    },
+    tempNameHint?: string
   ) {
     Logger.debug(
       `Insert Magic Markdown webpart for page ${slug} - fileUrl: ${fileUrl} - Control ID: ${wpId}`
@@ -392,30 +519,14 @@ export class PagesHelper {
       webPartTitle,
       fileUrl,
       markdownContent,
-      tocOverrides
+      tocOverrides,
+      tempNameHint
     );
 
-    if (wpId) {
-      await execScript(
-        ArgumentsHelper.parse(
-          `spo page control set --webUrl "${webUrl}" --pageName "${slug}" --id "${wpId}" --webPartData @${wpData}`
-        ),
-        CliCommand.getRetry()
-      );
-    } else {
-      // Ensure the page has at least one section before adding the web part
-      await execScript(
-        ArgumentsHelper.parse(
-          `spo page section add --webUrl "${webUrl}" --pageName "${slug}" --sectionTemplate OneColumn`
-        ),
-        CliCommand.getRetry()
-      );
-      await execScript(
-        ArgumentsHelper.parse(
-          `spo page clientsidewebpart add --webUrl "${webUrl}" --pageName "${slug}" --webPartId ${options.magicMarkdownWebPartId} --webPartData @${wpData} --section 1 --column 1`
-        ),
-        CliCommand.getRetry()
-      );
+    try {
+      await PagesHelper.setWebPartData(webUrl, slug, wpId, wpData, options.magicMarkdownWebPartId);
+    } finally {
+      await TempDataHelper.remove(wpData);
     }
   }
 
@@ -495,23 +606,40 @@ export class PagesHelper {
    * @param slug
    */
   public static async publishPageIfNeeded(webUrl: string, slug: string) {
-    const relativeUrl = FileHelpers.getRelUrl(webUrl, `sitepages/${slug}`);
-    try {
-      await execScript(
+    const publish = () =>
+      execScript(
         ArgumentsHelper.parse(
-          `spo file checkin --webUrl "${webUrl}" --fileUrl "${relativeUrl}"`
+          `spo page set --name "${slug}" --webUrl "${webUrl}" --publish`
         ),
-        false
+        CliCommand.getRetry()
       );
+
+    // `spo page set --publish` checks the page out and checks it in as a
+    // major version itself, so the separate check-in that used to run first
+    // is only tried when publishing fails because of a check-out.
+    try {
+      await publish();
     } catch (e) {
-      // Might be that the file doesn't need to be checked in
+      if (!PagesHelper.isCheckOutError(e)) {
+        throw e;
+      }
+
+      Logger.debug(
+        `Publishing ${slug} failed with a check-out error, checking the file in and trying again`
+      );
+      const relativeUrl = FileHelpers.getRelUrl(webUrl, `sitepages/${slug}`);
+      try {
+        await execScript(
+          ArgumentsHelper.parse(
+            `spo file checkin --webUrl "${webUrl}" --fileUrl "${relativeUrl}"`
+          ),
+          false
+        );
+      } catch (e) {
+        // Might be that the file doesn't need to be checked in
+      }
+      await publish();
     }
-    await execScript(
-      ArgumentsHelper.parse(
-        `spo page set --name "${slug}" --webUrl "${webUrl}" --publish`
-      ),
-      CliCommand.getRetry()
-    );
   }
 
   /**

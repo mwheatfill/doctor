@@ -44,7 +44,7 @@ Options are specified via command arguments, or within a `doctor.json` file (aut
 > **Important**: This flag can only be added to the command execution. Using it in the `doctor.json` fill will be ignored.
 
 `--continueOnError`
-: Continue when an error occurs during the publishing process.
+: Continue when an error occurs during the publishing process. Every page is still attempted; when one or more pages failed, the publish step fails at the end with the list of failed pages (so `--cleanEnd` does not run).
 
 `--disableTracking`
 : In order to make `doctor` better, we need to know how it is used. That is why we started to track which commands and related parameters are used. We are not tracking the values of these parameters, only if they are used or not. Still if you want to opt-out, you can do this by specifying the disable tracking flag.
@@ -80,7 +80,10 @@ Options are specified via command arguments, or within a `doctor.json` file (aut
 : Will not overwrite pages if they already existed on the site.
 
 `--retryWhenFailed`
-: Specifying this flag will retry the command if it failed. In some cases it can be that SharePoint failes to process your request, and this allows you to try again without running the whole flow from scratch.
+: Retry a CLI command that failed because of throttling or a connection problem. A command is retried up to 3 times, after about 5, 15 and 45 seconds (plus up to 1 second of random jitter). Retried errors: HTTP 429 and 503, "throttled", "too many requests", "service unavailable", "server too busy", ECONNRESET, ETIMEDOUT, ESOCKETTIMEDOUT, ECONNABORTED, EAI_AGAIN, EPIPE, "socket hang up", HTTP 502 and 504. Other errors (not found, access denied, invalid input) fail right away. Commands that add something (page add/copy, section add, web part add, text add, navigation node add, list add, field add) are retried for throttling only, because after a connection error it is unknown whether the first attempt was applied. Each retry is counted in the `Retries` line of the publishing stats.
+
+`--concurrency <number>`
+: Number of pages published at the same time, from 1 to 8 (higher values are capped at 8). Default: 1, which publishes the pages one after the other as before. The CLI calls for one page always run one after the other. When the value is higher than 1, every log line written for a page starts with the page file name, for example `[my-page.md] Publishing my-page.md`. Without `--continueOnError`, no new pages start after a page fails; pages that are already running finish, then the step fails. More pages at once means more requests per second to SharePoint: start with 2 to 4 and use `--retryWhenFailed`. Can also be set as `concurrency` in `doctor.json`.
 
 `--skipPages`:
 : This flag allows you to skip the pages provisioning in the publish flow.

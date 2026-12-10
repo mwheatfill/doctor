@@ -35,6 +35,21 @@ Under the hood, it makes use of the [CLI for Microsoft 365](https://pnp.github.i
 
 > Today `doctor` is maintained by `Elio Struyf`.
 
+## Publishing performance (this fork)
+
+`doctor publish` starts one CLI process per SharePoint call. These options and changes make large publishes faster:
+
+- `--concurrency <number>` (or `concurrency` in `doctor.json`): publish up to 8 pages at the same time. Default 1, which works as before. The calls for one page still run in order. With more than 1, log lines for a page start with `[<page file>]`.
+- `--retryWhenFailed`: retries a command up to 3 times (after about 5, 15 and 45 seconds) when it fails because of throttling (HTTP 429/503) or a connection error. Other errors fail right away. Commands that add something (pages, sections, web parts, navigation nodes) are retried for throttling only.
+- Fewer calls per existing page (10 down to 6 when the description and header did not change):
+  - The `spo page get --metadataOnly` call is gone for pages that already exist. The full `spo page get`, which Doctor needed anyway, now runs first and gives the same title, layout and comments data.
+  - The description is only passed to the first `spo page set` when it differs from the page. It is still written at the end, as before.
+  - `spo page header set` is skipped when the page already has the header values Doctor would set. When something cannot be compared (header type, image, no byline data), the call still runs.
+  - The `spo file checkin` before publishing only runs when publishing fails because the page is checked out. `spo page set --publish` checks the page out and in itself.
+- Each page uses its own temp files, so pages that run at the same time cannot overwrite each other's web part data.
+
+Run the unit tests (no tenant needed, the CLI is stubbed) with `npm run test:unit`.
+
 ## Documentation
 
 More information about how you can use `doctor` can be found in our documentation: [getdoctor.io](https://getdoctor.io).

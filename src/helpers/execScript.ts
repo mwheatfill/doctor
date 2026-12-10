@@ -1,8 +1,8 @@
 import { CliCommand } from "./CliCommand";
 import { spawn } from "cross-spawn";
 import { Logger } from "./logger";
-import { defer, StatusHelper } from ".";
-import { Deferred } from "@models";
+import { StatusHelper } from "./StatusHelper";
+import { RetryHelper } from "./RetryHelper";
 import { execAsync } from "@utils";
 
 // Catch all the errors coming from command execution
@@ -11,7 +11,14 @@ process.on("unhandledRejection", (reason, promise) => {
 });
 
 /**
- * Execute script with retry logic
+ * Execute script with retry logic.
+ *
+ * When shouldRetry is true (the retryWhenFailed option), a command that
+ * fails with a throttling or connection error is retried up to 3 times,
+ * after about 5 s, 15 s and 45 s. Other errors fail right away. Commands
+ * that add something (page add, section add, web part add, ...) are only
+ * retried for throttling, because after a connection error it is not known
+ * whether the first attempt was applied.
  * @param args
  * @param shouldRetry
  * @param shouldSpawn
@@ -21,34 +28,29 @@ export const execScript = async <T>(
   args: string[] = [],
   shouldRetry: boolean = false,
   shouldSpawn: boolean = false,
-  toMask: string[] = [],
-  deferred?: Deferred<T>
+  toMask: string[] = []
 ): Promise<T | any> => {
-  let firstRun = false;
-  if (!deferred) {
-    firstRun = true;
-    deferred = defer();
+  const run = () => promiseExecScript<T>(args, shouldSpawn, toMask);
+  if (!shouldRetry) {
+    return run();
   }
 
-  promiseExecScript<T>(args, shouldSpawn, toMask)
-    .then((result) => {
-      deferred.resolve(result);
-    })
-    .catch((err) => {
-      if (shouldRetry && firstRun) {
-        Logger.debug(`Doctor will retry to execute the command again.`);
-        StatusHelper.addRetry();
-
-        // Waiting 5 seconds in order to make sure that the call did not happen too fast after the previous failure
-        setTimeout(async () => {
-          execScript(args, shouldRetry, shouldSpawn, toMask, deferred);
-        }, 5000);
-      } else {
-        deferred.reject(err);
-      }
-    });
-
-  return deferred.promise;
+  const commandText = `${CliCommand.getName()} ${args.join(" ")}`;
+  return RetryHelper.run(run, {
+    isRetryable: (error) => RetryHelper.isRetryable(error, args, commandText),
+    onRetry: (retry, delayMs, error) => {
+      StatusHelper.addRetry();
+      const reason = Logger.mask(
+        RetryHelper.errorText(error, commandText).trim().split("\n").pop(),
+        toMask
+      );
+      Logger.debug(
+        `Doctor will retry the command in ${Math.round(
+          delayMs / 1000
+        )} s (retry ${retry} of ${RetryHelper.settings.delaysMs.length}). Reason: ${reason}`
+      );
+    },
+  });
 };
 
 const promiseExecScript = async <T>(
