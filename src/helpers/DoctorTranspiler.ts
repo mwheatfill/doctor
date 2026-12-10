@@ -117,10 +117,15 @@ export class DoctorTranspiler {
         );
         const failed = failures
           .sort((a, b) => a.index - b.index)
-          .map(
-            ({ item, error }) =>
-              `${basename(item)}: ${DoctorTranspiler.errorMessage(error)}`
-          );
+          .map(({ item, error }) => {
+            // The last line holds the CLI error; the full text is in the
+            // debug log above
+            const lines = DoctorTranspiler.errorMessage(error)
+              .split("\n")
+              .map((line) => line.trim())
+              .filter((line) => line);
+            return `${basename(item)}: ${lines.length ? lines[lines.length - 1] : "unknown error"}`;
+          });
         observer.error(
           new Error(
             `${failures.length} of ${files.length} page(s) failed to publish:\n${failed.join("\n")}`
