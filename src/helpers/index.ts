@@ -19,6 +19,7 @@ export * from './OnceCache';
 export * from './OptionsHelper';
 export * from './PageScope';
 export * from './PagesHelper';
+export * from './RetryHelper';
 export * from './ShortcodesHelpers';
 export * from './SitesHelpers';
 export * from './StatusHelper';
