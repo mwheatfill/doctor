@@ -24,6 +24,7 @@
     "test": "cypress open",
     "test:e2e": "cypress open",
     "test:e2e:run": "cypress run --browser edge",
+    "test:unit": "npm run build && node --test test/*.test.js",
     "docs": "cd docs && hogo serve",
     "prepare": "husky install"
   },
