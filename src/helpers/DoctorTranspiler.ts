@@ -20,6 +20,7 @@ import {
   NavigationHelper,
   PagesHelper,
   StatusHelper,
+  TempDataHelper,
 } from "@helpers";
 import { Observable, Subscriber } from "rxjs";
 import { basename, join, dirname } from "path";
@@ -320,7 +321,8 @@ export class DoctorTranspiler {
                   webUrl,
                   options,
                   markdownWp ? markdownWp.id : null,
-                  tocOverrides
+                  tocOverrides,
+                  filename
                 );
               } else {
                 await PagesHelper.insertOrCreateControl(
@@ -331,7 +333,8 @@ export class DoctorTranspiler {
                   options,
                   markdownWp ? markdownWp.id : null,
                   options.markdown,
-                  file.endsWith(`.machinetranslated.md`)
+                  file.endsWith(`.machinetranslated.md`),
+                  filename
                 );
               }
             }
@@ -465,23 +468,24 @@ export class DoctorTranspiler {
       crntFolder = await FolderHelpers.create(crntFolder, topFolder, webUrl);
     }
 
-    // Write the processed markdown content to a temp file for upload
-    const tempFilePath = join(
-      process.cwd(),
-      "temp",
-      basename(filePath)
-    );
-    await mkdirAsync(dirname(tempFilePath), { recursive: true });
+    // Write the processed markdown content to a temp file for upload. The
+    // file keeps its own name (it becomes the name in SharePoint), so it goes
+    // in a folder of its own: two pages with the same file name from
+    // different source folders never overwrite each other's temp copy.
+    const tempFolder = await TempDataHelper.createFolder(basename(filePath));
+    const tempFilePath = join(tempFolder, basename(filePath));
     await writeFileAsync(tempFilePath, content, { encoding: "utf-8" });
 
-    // Upload with overwrite (content may have changed)
-    await FileHelpers.create(crntFolder, tempFilePath, webUrl, true);
-
-    // Clean up temp file
     try {
-      await rmAsync(tempFilePath);
-    } catch (e) {
-      // Best-effort cleanup
+      // Upload with overwrite (content may have changed)
+      await FileHelpers.create(crntFolder, tempFilePath, webUrl, true);
+    } finally {
+      // Clean up the temp copy (best effort)
+      try {
+        await rmAsync(tempFolder, { recursive: true, force: true });
+      } catch (e) {
+        // Best-effort cleanup
+      }
     }
 
     // Return the server-relative URL to the uploaded file

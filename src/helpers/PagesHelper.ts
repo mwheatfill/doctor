@@ -15,6 +15,7 @@ import {
   ListHelpers,
   Logger,
   MarkdownHelper,
+  TempDataHelper,
 } from "@helpers";
 
 export class PagesHelper {
@@ -326,7 +327,8 @@ export class PagesHelper {
     options: CommandArguments,
     wpId: string = null,
     mdOptions: MarkdownSettings | null,
-    wasAlreadyParsed: boolean = false
+    wasAlreadyParsed: boolean = false,
+    tempNameHint?: string
   ) {
     Logger.debug(
       `Insert the markdown webpart for the page ${slug} - Control ID: ${wpId} - Was already parsed: ${wasAlreadyParsed}`
@@ -337,9 +339,32 @@ export class PagesHelper {
       markdown,
       mdOptions,
       options,
-      wasAlreadyParsed
+      wasAlreadyParsed,
+      tempNameHint
     );
 
+    try {
+      await PagesHelper.setWebPartData(webUrl, slug, wpId, wpData, "1ef5ed11-ce7b-44be-bc5e-4abd55101d16");
+    } finally {
+      await TempDataHelper.remove(wpData);
+    }
+  }
+
+  /**
+   * Update the web part when it exists, or add a section and the web part
+   * @param webUrl
+   * @param slug
+   * @param wpId
+   * @param wpData path to the web part data file
+   * @param webPartId
+   */
+  private static async setWebPartData(
+    webUrl: string,
+    slug: string,
+    wpId: string | null,
+    wpData: string,
+    webPartId: string
+  ) {
     if (wpId) {
       // Web part needs to be updated
       await execScript(
@@ -349,7 +374,7 @@ export class PagesHelper {
         CliCommand.getRetry()
       );
     } else {
-      // Add new markdown web part — ensure page has a section first
+      // Add the web part — ensure page has a section first
       await execScript(
         ArgumentsHelper.parse(
           `spo page section add --webUrl "${webUrl}" --pageName "${slug}" --sectionTemplate OneColumn`
@@ -358,7 +383,7 @@ export class PagesHelper {
       );
       await execScript(
         ArgumentsHelper.parse(
-          `spo page clientsidewebpart add --webUrl "${webUrl}" --pageName "${slug}" --webPartId 1ef5ed11-ce7b-44be-bc5e-4abd55101d16 --webPartData @${wpData} --section 1 --column 1`
+          `spo page clientsidewebpart add --webUrl "${webUrl}" --pageName "${slug}" --webPartId ${webPartId} --webPartData @${wpData} --section 1 --column 1`
         ),
         CliCommand.getRetry()
       );
@@ -382,7 +407,8 @@ export class PagesHelper {
       tocTitle?: string;
       tocDepth?: number;
       tocCollapsible?: boolean;
-    }
+    },
+    tempNameHint?: string
   ) {
     Logger.debug(
       `Insert Magic Markdown webpart for page ${slug} - fileUrl: ${fileUrl} - Control ID: ${wpId}`
@@ -392,30 +418,14 @@ export class PagesHelper {
       webPartTitle,
       fileUrl,
       markdownContent,
-      tocOverrides
+      tocOverrides,
+      tempNameHint
     );
 
-    if (wpId) {
-      await execScript(
-        ArgumentsHelper.parse(
-          `spo page control set --webUrl "${webUrl}" --pageName "${slug}" --id "${wpId}" --webPartData @${wpData}`
-        ),
-        CliCommand.getRetry()
-      );
-    } else {
-      // Ensure the page has at least one section before adding the web part
-      await execScript(
-        ArgumentsHelper.parse(
-          `spo page section add --webUrl "${webUrl}" --pageName "${slug}" --sectionTemplate OneColumn`
-        ),
-        CliCommand.getRetry()
-      );
-      await execScript(
-        ArgumentsHelper.parse(
-          `spo page clientsidewebpart add --webUrl "${webUrl}" --pageName "${slug}" --webPartId ${options.magicMarkdownWebPartId} --webPartData @${wpData} --section 1 --column 1`
-        ),
-        CliCommand.getRetry()
-      );
+    try {
+      await PagesHelper.setWebPartData(webUrl, slug, wpId, wpData, options.magicMarkdownWebPartId);
+    } finally {
+      await TempDataHelper.remove(wpData);
     }
   }
 
