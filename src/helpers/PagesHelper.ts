@@ -301,6 +301,9 @@ export class PagesHelper {
 
       return true;
     } catch (e) {
+      // Page data loaded above is not valid for the create path
+      delete PagesHelper.loadedPages[slug.toLowerCase()];
+
       // Check if folders for the file need to be created
       if (slug.split("/").length > 1) {
         const folders = slug.split("/");
